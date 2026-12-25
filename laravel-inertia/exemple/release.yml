@@ -5,7 +5,7 @@ on:
 
 jobs:
   release:
-    uses: NoahFsc/homelab/.github/workflows/laravel-inertia-release.yml@v1
+    uses: NoahFsc/ci/.github/workflows/laravel-inertia-release.yml@v1
     permissions:
       contents: read
       packages: write

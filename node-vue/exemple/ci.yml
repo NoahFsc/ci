@@ -11,6 +11,6 @@ concurrency:
 
 jobs:
   ci:
-    uses: NoahFsc/homelab/.github/workflows/node-vue-ci.yml@v1
+    uses: NoahFsc/ci/.github/workflows/node-vue-ci.yml@v1
     permissions:
       contents: read

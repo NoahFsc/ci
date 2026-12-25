@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   ci:
-    uses: NoahFsc/homelab/.github/workflows/laravel-inertia-ci.yml@v1
+    uses: NoahFsc/ci/.github/workflows/laravel-inertia-ci.yml@v1
     permissions:
       contents: read
       packages: write

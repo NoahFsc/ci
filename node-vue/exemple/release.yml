@@ -10,7 +10,7 @@ concurrency:
 
 jobs:
   release:
-    uses: NoahFsc/homelab/.github/workflows/node-vue-release.yml@v1
+    uses: NoahFsc/ci/.github/workflows/node-vue-release.yml@v1
     permissions:
       contents: read
       packages: write

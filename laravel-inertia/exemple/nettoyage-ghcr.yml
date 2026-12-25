@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   nettoyage:
-    uses: NoahFsc/homelab/.github/workflows/nettoyage-ghcr.yml@v1
+    uses: NoahFsc/ci/.github/workflows/nettoyage-ghcr.yml@v1
     with:
       appliquer: ${{ github.event_name == 'schedule' || inputs.appliquer }}
     secrets:
