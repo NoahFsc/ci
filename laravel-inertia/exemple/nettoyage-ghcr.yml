@@ -1,0 +1,23 @@
+name: Nettoyage GHCR
+
+on:
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      appliquer:
+        description: 'Supprimer réellement (sinon simulation)'
+        type: boolean
+        default: false
+
+concurrency:
+  group: nettoyage-ghcr
+  cancel-in-progress: false
+
+jobs:
+  nettoyage:
+    uses: NoahFsc/homelab/.github/workflows/nettoyage-ghcr.yml@v1
+    with:
+      appliquer: ${{ github.event_name == 'schedule' || inputs.appliquer }}
+    secrets:
+      GHCR_CLEANUP_TOKEN: ${{ secrets.GHCR_CLEANUP_TOKEN }}

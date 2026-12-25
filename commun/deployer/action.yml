@@ -1,0 +1,66 @@
+name: Déployer une stack
+description: Envoie le compose du projet et le script commun sur le serveur, puis lance le déploiement.
+
+inputs:
+  stack:
+    description: Dossier de la stack dans ce dépôt (laravel-inertia, node-vue)
+    required: true
+  tag:
+    description: Tag d'image à déployer
+    required: true
+  chemin:
+    description: Dossier de la stack sur le serveur
+    required: true
+  overlay:
+    description: Surcouche compose facultative, dans deploy/
+    default: ''
+  hote:
+    required: true
+  utilisateur:
+    required: true
+  cle:
+    required: true
+  port:
+    default: '22'
+  jeton:
+    description: GITHUB_TOKEN du job, qui lit l'image sur GHCR
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Empaqueter les fichiers
+      id: pack
+      shell: bash
+      env:
+        STACK: ${{ inputs.stack }}
+        OVERLAY: ${{ inputs.overlay }}
+      run: |
+        set -euo pipefail
+        paquet=$(mktemp -d)
+        cp deploy/compose.yml deploy/projet.sh "$paquet/"
+        [ -z "$OVERLAY" ] || cp "deploy/$OVERLAY" "$paquet/"
+        cp "$GITHUB_ACTION_PATH/deploy.sh" "$GITHUB_ACTION_PATH/../../$STACK/stack.sh" "$paquet/"
+        echo "b64=$(cd "$paquet" && tar -cz -- * | base64 -w0)" >> "$GITHUB_OUTPUT"
+
+    - name: Déployer
+      uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+      env:
+        DEPLOY_PATH: ${{ inputs.chemin }}
+        IMAGE_TAG: ${{ inputs.tag }}
+        OVERLAY: ${{ inputs.overlay }}
+        SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        GHCR_USER: ${{ github.actor }}
+        GHCR_TOKEN: ${{ inputs.jeton }}
+        ARCHIVE: ${{ steps.pack.outputs.b64 }}
+      with:
+        host: ${{ inputs.hote }}
+        username: ${{ inputs.utilisateur }}
+        key: ${{ inputs.cle }}
+        port: ${{ inputs.port }}
+        envs: DEPLOY_PATH,IMAGE_TAG,OVERLAY,SOURCE,GHCR_USER,GHCR_TOKEN,ARCHIVE
+        script: |
+          set -e
+          cd "$DEPLOY_PATH"
+          printf '%s' "$ARCHIVE" | base64 -d | tar -xz
+          bash deploy.sh

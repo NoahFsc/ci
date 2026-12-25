@@ -1,0 +1,10 @@
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directories: ['/', '/commun/deployer']
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']

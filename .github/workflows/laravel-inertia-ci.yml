@@ -1,0 +1,265 @@
+name: Laravel Inertia · CI
+
+on:
+  workflow_call:
+    inputs:
+      php:
+        type: string
+        default: '8.5'
+      node:
+        type: string
+        default: '26'
+      extensions:
+        description: Extensions PHP des tests
+        type: string
+        default: pdo_sqlite, sqlite3
+      base-de-test:
+        description: Base MariaDB à créer pour les tests (root sans mot de passe sur 127.0.0.1). Vide, pas de MariaDB.
+        type: string
+        default: ''
+      url-staging:
+        type: string
+        required: true
+    secrets:
+      SSH_HOST:
+        description: Facultatif si la variable SSH_HOST existe
+      SSH_USER:
+        required: true
+      SSH_KEY:
+        required: true
+      SSH_PORT:
+        description: 22 par défaut
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      image: ${{ steps.diff.outputs.image }}
+    services:
+      mariadb:
+        image: ${{ inputs.base-de-test && 'mariadb:11.8' || '' }}
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: 'yes'
+          MARIADB_DATABASE: ${{ inputs.base-de-test }}
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Le diff touche-t-il l'image ?
+        id: diff
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.number }}
+        run: |
+          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename')
+          if grep -qE '^(docker/|\.dockerignore$|composer\.(json|lock)$|package(-lock)?\.json$|vite\.config\.|\.github/workflows/ci\.yml$)' <<< "$files"; then
+            echo "image=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: ${{ inputs.php }}
+          extensions: ${{ inputs.extensions }}
+          coverage: none
+
+      - name: Répertoire de cache Composer
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: composer-${{ runner.os }}-${{ hashFiles('composer.lock') }}
+          restore-keys: composer-${{ runner.os }}-
+
+      - name: Préparer l'environnement
+        run: |
+          cp .env.example .env
+          composer install --prefer-dist --no-interaction --no-progress
+          php artisan key:generate
+
+      - name: Style de code
+        run: ./vendor/bin/pint --test
+
+      - name: Analyse statique
+        run: ./vendor/bin/phpstan analyse --memory-limit=1G --no-progress
+
+      - name: Tests
+        run: php artisan test
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Wayfinder génère les routes typées depuis Laravel, donc PHP avant le lint et le build.
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: ${{ inputs.php }}
+          extensions: ${{ inputs.extensions }}
+          coverage: none
+
+      - name: Répertoire de cache Composer
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: composer-${{ runner.os }}-${{ hashFiles('composer.lock') }}
+          restore-keys: composer-${{ runner.os }}-
+
+      - name: Préparer l'environnement
+        run: |
+          cp .env.example .env
+          composer install --prefer-dist --no-interaction --no-progress
+          php artisan key:generate
+
+      - name: Routes typées (Wayfinder)
+        run: php artisan wayfinder:generate --with-form
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node }}
+          cache: npm
+
+      - run: npm ci
+
+      - name: Lint et format
+        run: npm run check
+
+      - name: Types
+        run: npm run types:check
+
+      - name: Tests
+        run: npm test --if-present
+
+      - name: Build
+        run: npm run build
+
+  image:
+    name: Build de l'image (validation)
+    if: github.event_name == 'pull_request' && needs.backend.outputs.image == 'true'
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: prod
+          push: false
+          cache-from: type=gha
+
+  publier:
+    name: Publier l'image sur GHCR
+    if: github.event_name != 'pull_request'
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.vars.outputs.tag }}
+    steps:
+      - name: Refuser une exécution hors de main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "Ce workflow ne publie et ne déploie que depuis main (ref reçue : $GITHUB_REF)."
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Nom et tag de l'image
+        id: vars
+        run: |
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          echo "tag=sha-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: prod
+          push: true
+          tags: |
+            ${{ steps.vars.outputs.image }}:${{ steps.vars.outputs.tag }}
+            ${{ steps.vars.outputs.image }}:staging
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          # Une lenteur du cache de GitHub ne doit pas faire échouer un build déjà poussé.
+          cache-to: type=gha,mode=max,timeout=3m,ignore-error=true
+
+  staging:
+    name: Déploiement en staging
+    if: github.event_name != 'pull_request'
+    needs: publier
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    environment:
+      name: staging
+      url: ${{ inputs.url-staging }}
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Déployer
+        uses: NoahFsc/homelab/commun/deployer@v1
+        with:
+          stack: laravel-inertia
+          tag: ${{ needs.publier.outputs.tag }}
+          chemin: ${{ vars.DEPLOY_PATH }}
+          overlay: compose.staging.yml
+          hote: ${{ vars.SSH_HOST || secrets.SSH_HOST }}
+          utilisateur: ${{ secrets.SSH_USER }}
+          cle: ${{ secrets.SSH_KEY }}
+          port: ${{ secrets.SSH_PORT || '22' }}
+          jeton: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,125 @@
+name: Node Vue · Release
+
+# Un tag vX.Y.Z sur main construit une image par application et les met en production.
+on:
+  workflow_call:
+    inputs:
+      url:
+        type: string
+        required: true
+      image:
+        description: Préfixe des images (ghcr.io/<compte>/<image>-<app>)
+        type: string
+        required: true
+      apps:
+        description: Applications à construire, avec un Dockerfile dans apps/<app>/
+        type: string
+        default: '["web", "api"]'
+    secrets:
+      SSH_HOST:
+        description: Facultatif si la variable SSH_HOST existe
+      SSH_USER:
+        required: true
+      SSH_KEY:
+        required: true
+      SSH_PORT:
+        description: 22 par défaut
+
+permissions:
+  contents: read
+
+jobs:
+  controler:
+    name: Contrôler le tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Exiger un tag de version posé sur main
+        run: |
+          if [ "$GITHUB_REF_TYPE" != tag ] || [[ "$GITHUB_REF_NAME" != v* ]]; then
+            echo "Ref reçue : $GITHUB_REF, attendu un tag vX.Y.Z." >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "Le tag $GITHUB_REF_NAME ne pointe pas sur un commit de main." >&2
+            exit 1
+          fi
+
+  publier:
+    name: Publier l'image
+    needs: controler
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        app: ${{ fromJSON(inputs.apps) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Nom de l'image
+        id: vars
+        env:
+          IMAGE: ${{ inputs.image }}-${{ matrix.app }}
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$IMAGE" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: apps/${{ matrix.app }}/Dockerfile
+          push: true
+          tags: |
+            ${{ steps.vars.outputs.image }}:${{ github.ref_name }}
+            ${{ steps.vars.outputs.image }}:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+          cache-from: type=gha,scope=${{ matrix.app }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.app }},timeout=3m,ignore-error=true
+
+  prod:
+    name: Déploiement en production
+    needs: publier
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    environment:
+      name: prod
+      url: ${{ inputs.url }}
+    concurrency:
+      group: deploy-prod
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Déployer
+        uses: NoahFsc/homelab/commun/deployer@v1
+        with:
+          stack: node-vue
+          tag: ${{ github.ref_name }}
+          chemin: ${{ vars.DEPLOY_PATH }}
+          hote: ${{ vars.SSH_HOST || secrets.SSH_HOST }}
+          utilisateur: ${{ secrets.SSH_USER }}
+          cle: ${{ secrets.SSH_KEY }}
+          port: ${{ secrets.SSH_PORT || '22' }}
+          jeton: ${{ secrets.GITHUB_TOKEN }}

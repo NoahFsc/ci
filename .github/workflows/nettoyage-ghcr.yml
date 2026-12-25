@@ -1,0 +1,86 @@
+name: Nettoyage GHCR
+
+# Garde les images v*, latest et staging, plus les dernières sha-*.
+on:
+  workflow_call:
+    inputs:
+      paquet:
+        description: Nom du package, celui du dépôt par défaut
+        type: string
+        default: ''
+      garder:
+        type: string
+        default: '10'
+      appliquer:
+        description: Supprimer réellement, sinon simulation
+        type: boolean
+        default: false
+    secrets:
+      GHCR_CLEANUP_TOKEN:
+        required: true
+
+permissions: {}
+
+jobs:
+  purger:
+    name: Purger les vieilles images
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sélectionner puis supprimer
+        env:
+          GH_TOKEN: ${{ secrets.GHCR_CLEANUP_TOKEN }}
+          PAQUET: ${{ inputs.paquet || github.event.repository.name }}
+          GARDER: ${{ inputs.garder }}
+          APPLIQUER: ${{ inputs.appliquer }}
+        run: |
+          PAQUET=${PAQUET,,}
+          set -euo pipefail
+
+          versions=$(gh api --paginate "/user/packages/container/${PAQUET}/versions" \
+            --jq '.[] | {id, created: .created_at, tags: (.metadata.container.tags // [])}' | jq -s '.')
+
+          total=$(jq 'length' <<<"$versions")
+          if [ "$total" -eq 0 ]; then
+            echo "Aucune version publiée, rien à faire."
+            exit 0
+          fi
+
+          garde='(test("^v[0-9]") or . == "latest" or . == "staging")'
+          protegees=$(jq "[.[] | select(any(.tags[]; $garde))]" <<<"$versions")
+          candidates=$(jq "[.[] | select(all(.tags[]; $garde | not))] | sort_by(.created) | reverse" <<<"$versions")
+
+          conserves=$(jq --argjson n "$GARDER" '.[:$n]' <<<"$candidates")
+          a_purger=$(jq --argjson n "$GARDER" '.[$n:]' <<<"$candidates")
+
+          {
+            echo "### Nettoyage GHCR"
+            echo ""
+            echo "| | Versions |"
+            echo "|---|---|"
+            echo "| Total publié | $total |"
+            echo "| Protégées (v*, latest, staging) | $(jq 'length' <<<"$protegees") |"
+            echo "| Récentes conservées | $(jq 'length' <<<"$conserves") |"
+            echo "| **À supprimer** | **$(jq 'length' <<<"$a_purger")** |"
+            echo ""
+            echo "Mode : $([ "$APPLIQUER" = 'true' ] && echo 'suppression' || echo 'simulation')"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          jq -r '.[] | "  garde  \(.created[0:10])  \(.tags | join(", "))"' <<<"$protegees"
+          jq -r '.[] | "  garde  \(.created[0:10])  \(.tags | join(", ") | if . == "" then "(sans tag)" else . end)"' <<<"$conserves"
+
+          if [ "$(jq 'length' <<<"$a_purger")" -eq 0 ]; then
+            echo "Rien à supprimer."
+            exit 0
+          fi
+
+          jq -r '.[] | "  PURGE  \(.created[0:10])  \(.tags | join(", ") | if . == "" then "(sans tag)" else . end)"' <<<"$a_purger"
+
+          if [ "$APPLIQUER" != 'true' ]; then
+            echo "Simulation : aucune suppression. Relancer avec « appliquer » coché."
+            exit 0
+          fi
+
+          jq -r '.[].id' <<<"$a_purger" | while read -r id; do
+            gh api -X DELETE "/user/packages/container/${PAQUET}/versions/${id}" --silent
+            echo "  supprimé $id"
+          done
