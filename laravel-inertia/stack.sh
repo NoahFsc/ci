@@ -41,7 +41,8 @@ sauvegarder_mariadb() {
     local base utilisateur hote conteneur partiel connexion=()
     base=$(lire_env DB_DATABASE)
     utilisateur=$(lire_env DB_USERNAME)
-    hote=$(lire_env DB_HOST)
+    # Le compose peut remplacer le DB_HOST du .env : le conteneur en service fait foi.
+    hote=$(compose exec -T app printenv DB_HOST 2>/dev/null || lire_env DB_HOST)
     conteneur=$(lire_env MARIADB_CONTAINER)
     [ -n "$conteneur" ] || conteneur=$([ -n "${OVERLAY:-}" ] && echo mariadb-staging || echo mariadb-prod)
     [ -n "$base" ] && [ -n "$utilisateur" ] \
