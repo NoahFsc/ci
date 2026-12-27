@@ -1,6 +1,6 @@
 name: Node Vue · Release
 
-# Un tag vX.Y.Z sur main construit une image par application et les met en production.
+# Un tag vX.Y.Z sur main rejoue les tests, construit une image par application et les met en production.
 on:
   workflow_call:
     inputs:
@@ -49,9 +49,17 @@ jobs:
             exit 1
           fi
 
+  tests:
+    name: Tests
+    uses: ./.github/workflows/node-vue-ci.yml
+    permissions:
+      contents: read
+    with:
+      apps: ${{ inputs.apps }}
+
   publier:
     name: Publier l'image
-    needs: controler
+    needs: [controler, tests]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
